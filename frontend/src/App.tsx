@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useState, useCallback } from "react"
 import { ethers } from "ethers"
 import { getProvider } from "./lib/eth"
 import "./style.css"
+import WalletConnection from './components/WalletConnection';
+import { useWallet } from './hooks/useWallet';
 
 const CONTRACT_ABI = [
     {
@@ -274,54 +276,145 @@ const CONTRACT_ABI = [
   ]
 
 const App: React.FC = () => {
-  const [address, setAddress] = useState<string>("")
+  const { 
+    account, 
+    provider, 
+    isConnecting, 
+    isDisconnecting, 
+    authorizedAccounts,
+    connectWallet, 
+    disconnectWallet, 
+    setAccount 
+  } = useWallet();
+  const [claimed, setClaimed] = useState(false)
   const [info, setInfo] = useState<any>(null)
   const [loading, setLoading] = useState(false)
 
   const contractAddress = import.meta.env.VITE_CONTRACT_ADDRESS as string
 
-  async function connectWallet() {
-    if (!(window as any).ethereum) return alert("请安装 MetaMask")
-    const provider = new ethers.BrowserProvider((window as any).ethereum)
-    const signer = await provider.getSigner()
-    setAddress(await signer.getAddress())
-    loadInfo()
-  }
+  const handleAccountChange = useCallback((newAccount: string): boolean => {
+    console.log('🔄 App层处理账户切换:', newAccount);
+    console.log('📝 当前已授权账户:', authorizedAccounts);
+    
+    // 检查是否为已授权账户
+    const isAuthorized = authorizedAccounts.some(
+      addr => addr.toLowerCase() === newAccount.toLowerCase()
+    );
+    
+    if (isAuthorized) {
+      console.log('✅ 验证通过，执行账户切换');
+      // 调用useWallet的setAccount方法进行切换
+      const success = setAccount(newAccount);
+      if (success !== false) {
+        // 立即触发数据重新加载
+        console.log('📊 触发数据重新加载');
+        // setLastUpdateTime(Date.now());
+        return true;
+      }
+      return false;
+    } else {
+      console.warn('⚠️ 账户未授权，拒绝切换:', newAccount);
+      console.warn('已授权账户列表:', authorizedAccounts);
+      return false;
+    }
+  }, [authorizedAccounts, setAccount]);
+
+  // async function connectWallet() {
+  //   if (!(window as any).ethereum) return alert("请安装 MetaMask")
+  //   const provider = new ethers.BrowserProvider((window as any).ethereum)
+  //   const signer = await provider.getSigner()
+  //   setAccount(await signer.getAddress())
+  //   loadInfo()
+  // }
+
+  // async function loadInfo() {
+  //   try {
+  //     const provider = getProvider()
+  //     const network = await provider.getNetwork();
+  //     console.log(network); // 确认 network.chainId === 11155111 (Sepolia)
+  //     const code = await provider.getCode(contractAddress, "latest");
+
+  //     // 检查合约是否部署
+  //     // const code = await provider.getCode(contractAddress);
+  //     if (code === "0x") {
+  //       console.error("合约地址错误或合约未部署在当前网络");
+  //       return;
+  //     }
+  //     const contract = new ethers.Contract(contractAddress, CONTRACT_ABI, provider)
+  //     const hasClaimed = await contract.claimed(account)
+  //     setClaimed(hasClaimed)
+  //     const data = await contract.viewInfo()
+  //     console.log(data,  'data======')
+  //     setInfo({
+  //       total: ethers.formatEther(data[1]),
+  //       distributed: ethers.formatEther(data[2]),
+  //       balance: ethers.formatEther(data[3]),
+  //       maxUsers: Number(data[4]),
+  //       joined: Number(data[5]),
+  //       owner: data[0],
+  //     })
+  //   } catch (err) {
+  //     console.error(err)
+  //   }
+  // }
+
+  const isRpcHealthy = async (provider: ethers.BrowserProvider) => {
+    try {
+      const block = await provider.getBlockNumber();
+      return typeof block === "number";
+    } catch {
+      return false;
+    }
+  };
 
   async function loadInfo() {
-    try {
-      const provider = getProvider()
-      const network = await provider.getNetwork();
-      console.log(network); // 确认 network.chainId === 11155111 (Sepolia)
-      const code = await provider.getCode(contractAddress, "latest");
-console.log(code);
+    if (!provider) return;
+    const healthy = await isRpcHealthy(provider);
+    if (!healthy) {
+      console.warn("⚠️ RPC 不可用，稍后再试");
+      return;
+    }
 
-      // 检查合约是否部署
-      // const code = await provider.getCode(contractAddress);
+    try {
+      const network = await provider.getNetwork();
+      console.log("当前链:", network);
+
+      const code = await provider.getCode(contractAddress, "latest");
       if (code === "0x") {
-        console.error("合约地址错误或合约未部署在当前网络");
+        console.error("合约地址错误或未部署在当前网络");
         return;
       }
-      const contract = new ethers.Contract(contractAddress, CONTRACT_ABI, provider)
-      const data = await contract.viewInfo()
-      console.log(data,  'data======')
+
+      const contract = new ethers.Contract(contractAddress, CONTRACT_ABI, provider);
+      const hasClaimed = await contract.claimed(account);
+      setClaimed(hasClaimed);
+
+      const data = await contract.viewInfo();
       setInfo({
-        total: ethers.formatEther(data[0]),
-        distributed: ethers.formatEther(data[1]),
-        balance: ethers.formatEther(data[2]),
-        maxUsers: Number(data[3]),
-        joined: Number(data[4]),
+        total: ethers.formatEther(data[1]),
+        distributed: ethers.formatEther(data[2]),
+        balance: ethers.formatEther(data[3]),
+        maxUsers: Number(data[4]),
+        joined: Number(data[5]),
         owner: data[0],
-      })
-    } catch (err) {
-      console.error(err)
+      });
+    } catch (err: any) {
+      if (err.code === "CALL_EXCEPTION") {
+        console.error("❌ 合约执行异常:", err.reason);
+      } else if (err.code === "NETWORK_ERROR") {
+        console.error("🌐 网络错误，请检查 RPC");
+      } else {
+        console.error("未知错误:", err);
+      }
     }
   }
 
+
   async function handleRecharge() {
     try {
+      if (!provider || !account) return
       setLoading(true)
-      const provider = getProvider()
+      // const provider = getProvider()
       const signer = await provider.getSigner()
       const contract = new ethers.Contract(contractAddress, CONTRACT_ABI, signer)
       const tx = await contract.recharge({ value: ethers.parseEther("0.0005") })
@@ -336,8 +429,9 @@ console.log(code);
 
   async function handleClaim() {
     try {
+      if (!provider || !account) return
       setLoading(true)
-      const provider = getProvider()
+      // const provider = getProvider()
       const signer = await provider.getSigner()
       const contract = new ethers.Contract(contractAddress, CONTRACT_ABI, signer)
       const tx = await contract.claim()
@@ -351,19 +445,27 @@ console.log(code);
   }
 
   useEffect(() => {
-    if (address) loadInfo()
-  }, [address])
+    if (account && provider) loadInfo()
+  }, [account, provider])
 
   return (
     <div className="container">
       {/* 顶部导航 */}
       <div className="topbar">
         <h1>智能合约红包系统</h1>
-        {address ? (
-          <span className="address">{address.slice(0, 6)}...{address.slice(-4)}</span>
+         <WalletConnection
+            account={account}
+            isConnecting={isConnecting}
+            isDisconnecting={isDisconnecting}
+            onConnect={connectWallet}
+            onDisconnect={disconnectWallet}
+            onAccountChange={handleAccountChange}
+          />
+        {/* {account ? (
+          <span className="address">{account.slice(0, 6)}...{account.slice(-4)}</span>
         ) : (
           <button className="btn" onClick={connectWallet}>连接钱包</button>
-        )}
+        )} */}
       </div>
 
       {/* 红包总览 */}
@@ -409,8 +511,8 @@ console.log(code);
               <button className="btn primary" onClick={handleRecharge} disabled={loading}>
                 充值红包 0.0005 ETH
               </button>
-              <button className="btn secondary" onClick={handleClaim} disabled={loading}>
-                领取红包
+              <button className="btn secondary" onClick={handleClaim} disabled={(loading || claimed)}>
+                🧧 {claimed ? '已领取' : '领取红包'}
               </button>
             </div>
           </div>
